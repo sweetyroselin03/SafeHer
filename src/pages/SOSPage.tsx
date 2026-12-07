@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ShieldAlert,
@@ -38,22 +38,64 @@ export const SOSPage: React.FC = () => {
 
   const [locationResult, setLocationResult] = useState<GeolocationResult | null>(null)
   const [isLocating, setIsLocating] = useState<boolean>(true)
+  const [isDispatching, setIsDispatching] = useState<boolean>(false)
   const [includeLocation, setIncludeLocation] = useState<boolean>(true)
   const [customNote, setCustomNote] = useState<string>('')
   const [preparedPayload, setPreparedPayload] = useState<PreparedEmergencyMessage | null>(null)
   const [copied, setCopied] = useState<boolean>(false)
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null)
+  const [lastWhatsAppUrl, setLastWhatsAppUrl] = useState<string | null>(null)
+  const [sentContactIds, setSentContactIds] = useState<Record<string, boolean>>({})
 
   // Siren and recorder toggles directly on emergency screen
   const [isSirenActive, setIsSirenActive] = useState<boolean>(false)
   const [isRecording, setIsRecording] = useState<boolean>(false)
 
-  // Initial trigger & GPS acquisition
+  const stopWatchRef = useRef<(() => void) | null>(null)
+  const hasLoggedFreshLocationRef = useRef<boolean>(false)
+
+  const startLiveLocationTracking = useCallback(() => {
+    if (stopWatchRef.current) {
+      stopWatchRef.current()
+      stopWatchRef.current = null
+    }
+    setIsLocating(true)
+
+    stopWatchRef.current = GeolocationService.watchLocation((result) => {
+      setLocationResult((prev) => {
+        // Keep a valid fresh fix if a subsequent transient error happens
+        if (!result.location && prev?.location && !prev.isCached) {
+          return prev
+        }
+        return result
+      })
+
+      if (result.location && !result.isCached) {
+        if (result.location.accuracy <= GeolocationService.HIGH_ACCURACY_TARGET_METERS) {
+          setIsLocating(false)
+        }
+        if (!hasLoggedFreshLocationRef.current) {
+          hasLoggedFreshLocationRef.current = true
+          IncidentService.logEvent(
+            'location_captured',
+            'completed',
+            result.location,
+            `Exact GPS acquired (±${result.location.accuracy}m)`
+          )
+          refreshIncidents()
+        }
+      } else if (result.error) {
+        setIsLocating(false)
+      }
+    })
+  }, [refreshIncidents])
+
+  // Initial trigger & continuous live GPS acquisition
   useEffect(() => {
     // Immediate haptics
     SOSService.triggerHaptic('emergency')
 
-    // Initial check with cached location
+    // Initial check with cached location so user is never blocked
     const cached = GeolocationService.getCachedLocation()
     if (cached) {
       setLocationResult({
@@ -63,24 +105,13 @@ export const SOSPage: React.FC = () => {
       })
     }
 
-    // Parallel fresh GPS acquisition
-    let isMounted = true
-    setIsLocating(true)
+    // Start continuous high-accuracy mobile GPS tracking
+    startLiveLocationTracking()
 
-    GeolocationService.getCurrentLocation(7000).then((result) => {
-      if (!isMounted) return
-      setLocationResult(result)
+    // Stop showing spinner after 12s even if accuracy hasn't dropped below 25m
+    const locatingTimeout = setTimeout(() => {
       setIsLocating(false)
-
-      if (result.location) {
-        IncidentService.logEvent(
-          'location_captured',
-          'completed',
-          result.location,
-          `GPS coordinates acquired (${result.isCached ? 'cached' : 'fresh'})`
-        )
-      }
-    })
+    }, 12000)
 
     // Log the SOS activation
     IncidentService.logEvent(
@@ -92,11 +123,15 @@ export const SOSPage: React.FC = () => {
     refreshIncidents()
 
     return () => {
-      isMounted = false
+      clearTimeout(locatingTimeout)
+      if (stopWatchRef.current) {
+        stopWatchRef.current()
+        stopWatchRef.current = null
+      }
       SirenService.stop()
       RecordingService.cancelRecording()
     }
-  }, [refreshIncidents])
+  }, [refreshIncidents, startLiveLocationTracking])
 
   // Re-compute prepared payload whenever location, contact, or note changes
   useEffect(() => {
@@ -112,34 +147,92 @@ export const SOSPage: React.FC = () => {
     setPreparedPayload(payload)
   }, [selectedContact, profile, locationResult, includeLocation, customNote])
 
-  const handleSendWhatsApp = () => {
-    if (!preparedPayload) return
+  const resolveLatestPayloadForShare = async (): Promise<{
+    payload: PreparedEmergencyMessage
+    usedLocation: LocationRecord | null
+    awaitedFreshFix: boolean
+  } | null> => {
+    const phone = selectedContact ? selectedContact.phone : ''
+    const permissionDenied = Boolean(locationResult?.error?.toLowerCase().includes('denied'))
+    const needsFreshFix =
+      includeLocation &&
+      !permissionDenied &&
+      (!locationResult?.location || locationResult.isCached)
+
+    if (!needsFreshFix) {
+      if (!preparedPayload) return null
+      return {
+        payload: preparedPayload,
+        usedLocation: includeLocation && locationResult ? locationResult.location : null,
+        awaitedFreshFix: false,
+      }
+    }
+
+    setIsDispatching(true)
+    try {
+      const freshResult = await GeolocationService.getCurrentLocation(4500)
+      const effectiveResult =
+        freshResult.location || !locationResult?.location ? freshResult : locationResult
+      setLocationResult(effectiveResult)
+      setIsLocating(false)
+
+      const loc = includeLocation && effectiveResult ? effectiveResult.location : null
+      const payload = WhatsAppService.prepareEmergencyPayload(
+        phone,
+        profile,
+        loc,
+        includeLocation && Boolean(loc),
+        customNote
+      )
+      setPreparedPayload(payload)
+      return { payload, usedLocation: loc, awaitedFreshFix: true }
+    } finally {
+      setIsDispatching(false)
+    }
+  }
+
+  const handleSendWhatsApp = async () => {
+    const resolved = await resolveLatestPayloadForShare()
+    if (!resolved) return
+
+    const { payload, usedLocation, awaitedFreshFix } = resolved
 
     IncidentService.logEvent(
       'whatsapp_opened',
       'completed',
-      locationResult?.location || undefined,
+      usedLocation || undefined,
       `WhatsApp prepared for ${selectedContact?.name || 'Contact'} (${selectedContact?.phone || 'General'})`
     )
     refreshIncidents()
 
-    WhatsAppService.openWhatsApp(preparedPayload.whatsappUrl)
-    setStatusFeedback('Emergency message prepared. Complete sending in WhatsApp.')
+    if (selectedContact) {
+      setSentContactIds((prev) => ({ ...prev, [selectedContact.id]: true }))
+    }
+
+    setLastWhatsAppUrl(payload.whatsappUrl)
+    WhatsAppService.openWhatsApp(payload.whatsappUrl, awaitedFreshFix)
+    setStatusFeedback(
+      usedLocation
+        ? `Emergency message with exact coordinates (±${usedLocation.accuracy}m) opened in WhatsApp.`
+        : 'Emergency message prepared. Complete sending in WhatsApp.'
+    )
   }
 
   const handleCopyMessage = async () => {
-    if (!preparedPayload) return
-    const success = await WhatsAppService.copyToClipboard(preparedPayload.rawText)
+    const resolved = await resolveLatestPayloadForShare()
+    if (!resolved) return
+    const success = await WhatsAppService.copyToClipboard(resolved.payload.rawText)
     if (success) {
       setCopied(true)
-      setStatusFeedback('Message copied to clipboard!')
+      setStatusFeedback('Message with latest GPS coordinates copied to clipboard!')
       setTimeout(() => setCopied(false), 3000)
     }
   }
 
   const handleShareNative = async () => {
-    if (!preparedPayload) return
-    const success = await WhatsAppService.shareNatively('SafeHer Emergency SOS', preparedPayload.rawText)
+    const resolved = await resolveLatestPayloadForShare()
+    if (!resolved) return
+    const success = await WhatsAppService.shareNatively('SafeHer Emergency SOS', resolved.payload.rawText)
     if (success) {
       setStatusFeedback('Shared via device share sheet.')
     }
@@ -212,9 +305,21 @@ export const SOSPage: React.FC = () => {
 
       {/* Status Feedback Notice */}
       {statusFeedback && (
-        <div className="p-3 rounded-xl bg-[#17865D]/10 border border-[#17865D]/30 text-xs font-semibold text-[#17865D] dark:text-[#2CD69A] flex items-center gap-2">
-          <CheckCircle className="w-4 h-4 shrink-0" />
-          <span>{statusFeedback}</span>
+        <div className="p-3 rounded-xl bg-[#17865D]/10 border border-[#17865D]/30 text-xs font-semibold text-[#17865D] dark:text-[#2CD69A] flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <CheckCircle className="w-4 h-4 shrink-0" />
+            <span>{statusFeedback}</span>
+          </div>
+          {lastWhatsAppUrl && (
+            <a
+              href={lastWhatsAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-bold text-[#17865D] dark:text-[#2CD69A] ml-6"
+            >
+              Tap here to open WhatsApp if it did not launch automatically →
+            </a>
+          )}
         </div>
       )}
 
@@ -222,22 +327,35 @@ export const SOSPage: React.FC = () => {
       <div className="bg-white dark:bg-[#1E1423] p-4 rounded-2xl border border-[#F7DDE7] dark:border-[#3D2336] shadow-sm">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2">
-            <MapPin className={`w-4 h-4 ${isLocating ? 'text-amber-500 animate-spin' : 'text-[#E53945]'}`} />
+            <MapPin
+              className={`w-4 h-4 ${
+                isLocating
+                  ? 'text-amber-500 animate-pulse'
+                  : currentLocation && !locationResult?.isCached
+                  ? 'text-[#17865D]'
+                  : 'text-[#E53945]'
+              }`}
+            />
             <span className="text-xs font-bold text-[#241B28] dark:text-[#F7F3F8]">
-              {isLocating ? 'Acquiring Fresh GPS Signal...' : 'Emergency Coordinates'}
+              {isLocating && (!currentLocation || locationResult?.isCached)
+                ? 'Acquiring Exact Mobile GPS...'
+                : isLocating && currentLocation
+                ? `Refining Exact GPS (±${currentLocation.accuracy}m)...`
+                : currentLocation && !locationResult?.isCached
+                ? currentLocation.accuracy <= GeolocationService.HIGH_ACCURACY_TARGET_METERS
+                  ? `Exact GPS Locked (±${currentLocation.accuracy}m)`
+                  : `Live Location Active (±${currentLocation.accuracy}m)`
+                : 'Emergency Coordinates'}
             </span>
           </div>
 
           <button
             onClick={() => {
-              setIsLocating(true)
-              GeolocationService.getCurrentLocation(8000).then((res) => {
-                setLocationResult(res)
-                setIsLocating(false)
-              })
+              hasLoggedFreshLocationRef.current = false
+              startLiveLocationTracking()
             }}
             disabled={isLocating}
-            className="text-xs text-[#5B214C] dark:text-[#C773B1] flex items-center gap-1 hover:underline"
+            className="text-xs text-[#5B214C] dark:text-[#C773B1] flex items-center gap-1 hover:underline disabled:opacity-60"
           >
             <RefreshCw className={`w-3 h-3 ${isLocating ? 'animate-spin' : ''}`} />
             <span>Refresh GPS</span>
@@ -250,7 +368,13 @@ export const SOSPage: React.FC = () => {
               <span className="font-mono bg-[#FFF9FB] dark:bg-[#140D17] px-2 py-1 rounded border border-[#F7DDE7] dark:border-[#3D2336]">
                 {currentLocation.latitude.toFixed(6)}, {currentLocation.longitude.toFixed(6)}
               </span>
-              <span className="text-[11px] text-[#746B77] dark:text-[#AFA5B4]">
+              <span
+                className={`text-[11px] font-semibold ${
+                  !locationResult?.isCached && currentLocation.accuracy <= GeolocationService.HIGH_ACCURACY_TARGET_METERS
+                    ? 'text-[#17865D] dark:text-[#2CD69A]'
+                    : 'text-[#746B77] dark:text-[#AFA5B4]'
+                }`}
+              >
                 Accuracy: ±{currentLocation.accuracy}m
               </span>
             </div>
@@ -260,8 +384,8 @@ export const SOSPage: React.FC = () => {
               <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 flex items-start gap-2 text-[11px] text-amber-800 dark:text-amber-300">
                 <Clock className="w-4 h-4 shrink-0 mt-0.5" />
                 <div>
-                  <strong>Cached Location:</strong> Position recorded {locationResult.cachedAgeDescription}.
-                  Signal may not reflect your current spot.
+                  <strong>Cached Location:</strong> Position recorded {locationResult.cachedAgeDescription}.{' '}
+                  {locationResult.error || 'Waiting for fresh mobile GPS lock...'}
                 </div>
               </div>
             )}
@@ -278,10 +402,13 @@ export const SOSPage: React.FC = () => {
             </label>
           </div>
         ) : (
-          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 text-xs text-[#E53945] flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 text-xs text-[#E53945] flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              GPS unavailable or permission denied. SafeHer will still generate your emergency message without coordinates.
+              {locationResult?.error ||
+                (isLocating
+                  ? 'Searching for mobile GPS signal. Keep location services enabled.'
+                  : 'GPS unavailable or permission denied. SafeHer will still generate your emergency message without coordinates.')}
             </span>
           </div>
         )}
@@ -299,13 +426,18 @@ export const SOSPage: React.FC = () => {
                 key={contact.id}
                 type="button"
                 onClick={() => setSelectedContact(contact)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 ${
                   selectedContact?.id === contact.id
                     ? 'bg-[#5B214C] text-white shadow-sm'
                     : 'bg-[#FFF9FB] dark:bg-[#140D17] border border-[#F7DDE7] dark:border-[#3D2336] text-[#746B77] dark:text-[#AFA5B4] hover:bg-[#F7DDE7]/40'
                 }`}
               >
-                {contact.name} ({contact.relationship})
+                <span>
+                  {contact.name} ({contact.relationship})
+                </span>
+                {sentContactIds[contact.id] && (
+                  <CheckCircle className="w-3.5 h-3.5 text-[#2CD69A]" />
+                )}
               </button>
             ))}
           </div>
@@ -333,12 +465,19 @@ export const SOSPage: React.FC = () => {
         <button
           type="button"
           onClick={handleSendWhatsApp}
-          className="p-4 rounded-2xl bg-[#17865D] hover:bg-[#14724F] text-white font-bold flex items-center justify-center gap-2.5 shadow-lg shadow-[#17865D]/30 transition-transform active:scale-[0.98]"
+          disabled={isDispatching}
+          className="p-4 rounded-2xl bg-[#17865D] hover:bg-[#14724F] disabled:opacity-80 text-white font-bold flex items-center justify-center gap-2.5 shadow-lg shadow-[#17865D]/30 transition-transform active:scale-[0.98]"
         >
           <Send className="w-5 h-5" />
           <div className="text-left">
-            <div className="text-sm">Send WhatsApp SOS</div>
-            <div className="text-[10px] font-normal opacity-90">Prefilled with coordinates & note</div>
+            <div className="text-sm">
+              {isDispatching ? 'Locking Exact GPS...' : 'Send WhatsApp SOS'}
+            </div>
+            <div className="text-[10px] font-normal opacity-90">
+              {currentLocation && !locationResult?.isCached
+                ? `With live GPS (±${currentLocation.accuracy}m) & note`
+                : 'Prefilled with coordinates & note'}
+            </div>
           </div>
         </button>
 

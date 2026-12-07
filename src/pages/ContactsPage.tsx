@@ -9,19 +9,27 @@ import {
   X,
   Phone,
   MessageCircle,
+  MapPin,
   AlertTriangle,
   ShieldCheck,
 } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { ContactRelationship, EmergencyContact } from '../types'
 import { WhatsAppService } from '../services/whatsappService'
+import { GeolocationService } from '../services/geolocationService'
+import { IncidentService } from '../services/incidentService'
 
 export const ContactsPage: React.FC = () => {
   const contacts = useAppStore(state => state.contacts)
+  const profile = useAppStore(state => state.profile)
   const addContact = useAppStore(state => state.addContact)
   const updateContact = useAppStore(state => state.updateContact)
   const deleteContact = useAppStore(state => state.deleteContact)
   const setPrimaryContact = useAppStore(state => state.setPrimaryContact)
+  const refreshIncidents = useAppStore(state => state.refreshIncidents)
+
+  const [sharingContactId, setSharingContactId] = useState<string | null>(null)
+  const [shareFeedback, setShareFeedback] = useState<{ text: string; url?: string } | null>(null)
 
   // Dialog / Form State
   const [isEditing, setIsEditing] = useState(false)
@@ -104,7 +112,41 @@ export const ContactsPage: React.FC = () => {
       `Hi ${contact.name}, this is a test notification from my SafeHer Women's Safety System. You are listed as my emergency contact.`
     )
     const cleanPhone = WhatsAppService.cleanPhoneNumber(contact.phone)
-    window.open(`https://wa.me/${cleanPhone}?text=${testMsg}`, '_blank', 'noopener,noreferrer')
+    WhatsAppService.openWhatsApp(`https://wa.me/${cleanPhone}?text=${testMsg}`)
+  }
+
+  const shareExactLocationWithContact = async (contact: EmergencyContact) => {
+    setSharingContactId(contact.id)
+    setShareFeedback({ text: `Locking your exact mobile GPS to share with ${contact.name}...` })
+
+    try {
+      const geo = await GeolocationService.getCurrentLocation(9000)
+      const payload = WhatsAppService.prepareEmergencyPayload(
+        contact.phone,
+        profile,
+        geo.location,
+        Boolean(geo.location)
+      )
+
+      IncidentService.logEvent(
+        'whatsapp_opened',
+        'completed',
+        geo.location || undefined,
+        `Exact location shared with ${contact.name} (${contact.phone})`
+      )
+      refreshIncidents()
+
+      WhatsAppService.openWhatsApp(payload.whatsappUrl, true)
+
+      setShareFeedback({
+        text: geo.location
+          ? `Prepared exact GPS (±${geo.location.accuracy}m) message for ${contact.name}.`
+          : geo.error || `Prepared message for ${contact.name} (GPS unavailable).`,
+        url: payload.whatsappUrl,
+      })
+    } finally {
+      setSharingContactId(null)
+    }
   }
 
   return (
@@ -138,6 +180,22 @@ export const ContactsPage: React.FC = () => {
           <strong>Strict Local Storage:</strong> Contacts are kept exclusively in this browser's local memory. Clearing browser data or cache may erase them, so retain backups via Settings.
         </div>
       </div>
+
+      {shareFeedback && (
+        <div className="p-3 rounded-2xl bg-[#17865D]/10 border border-[#17865D]/30 text-xs text-[#17865D] dark:text-[#2CD69A] space-y-1">
+          <div className="font-semibold">{shareFeedback.text}</div>
+          {shareFeedback.url && (
+            <a
+              href={shareFeedback.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block underline font-bold"
+            >
+              Tap to open WhatsApp →
+            </a>
+          )}
+        </div>
+      )}
 
       {/* Contacts List */}
       {contacts.length === 0 ? (
@@ -214,6 +272,16 @@ export const ContactsPage: React.FC = () => {
                       <Star className="w-4 h-4" />
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => shareExactLocationWithContact(contact)}
+                    disabled={sharingContactId === contact.id}
+                    title="Share Exact Location via WhatsApp"
+                    className="p-1.5 rounded-lg text-[#E53945] hover:bg-[#E53945]/10 disabled:opacity-50 transition-colors"
+                  >
+                    <MapPin className={`w-4 h-4 ${sharingContactId === contact.id ? 'animate-pulse' : ''}`} />
+                  </button>
 
                   <button
                     type="button"

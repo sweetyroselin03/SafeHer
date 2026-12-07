@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Shield, ShieldAlert, Lock, Zap, ArrowRight, Check, MapPin, Mic, Activity } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { MotionService } from '../services/motionService'
+import { GeolocationService } from '../services/geolocationService'
 
 export const WelcomePage: React.FC = () => {
   const navigate = useNavigate()
@@ -16,12 +17,15 @@ export const WelcomePage: React.FC = () => {
   const [permMicStatus, setPermMicStatus] = useState<string>('pending')
   const [permMotionStatus, setPermMotionStatus] = useState<string>('pending')
 
-  const requestGeo = () => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        () => setPermGeoStatus('granted'),
-        () => setPermGeoStatus('denied')
-      )
+  const requestGeo = async () => {
+    setPermGeoStatus('requesting')
+    const result = await GeolocationService.getCurrentLocation(10000)
+    if (result.location && !result.isCached) {
+      setPermGeoStatus('granted')
+    } else if (result.error?.toLowerCase().includes('denied')) {
+      setPermGeoStatus('denied')
+    } else {
+      setPermGeoStatus(result.location ? 'granted' : 'denied')
     }
   }
 
@@ -151,14 +155,18 @@ export const WelcomePage: React.FC = () => {
                 <button
                   type="button"
                   onClick={requestGeo}
-                  disabled={permGeoStatus === 'granted'}
+                  disabled={permGeoStatus === 'granted' || permGeoStatus === 'requesting'}
                   className={`text-xs px-2.5 py-1 rounded-lg font-semibold transition-colors ${
                     permGeoStatus === 'granted'
                       ? 'bg-[#17865D]/20 text-[#17865D]'
                       : 'bg-[#5B214C] text-white hover:bg-[#3D1232]'
                   }`}
                 >
-                  {permGeoStatus === 'granted' ? 'Allowed' : 'Enable'}
+                  {permGeoStatus === 'granted'
+                    ? 'Allowed'
+                    : permGeoStatus === 'requesting'
+                    ? 'Locating...'
+                    : 'Enable'}
                 </button>
               </div>
 

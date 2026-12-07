@@ -64,7 +64,7 @@ export class SOSService {
     )
 
     // 5. Start parallel fresh GPS acquisition with bounded timeout (no blocking)
-    const locationPromise = GeolocationService.getCurrentLocation(6500)
+    const locationPromise = GeolocationService.getCurrentLocation(10000)
 
     return {
       incidentId: incident.id,

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ShieldAlert, AlertCircle } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import { SOSService } from '../../services/sosService'
+import { GeolocationService } from '../../services/geolocationService'
 
 interface SOSButtonProps {
   onTrigger?: () => void
@@ -40,6 +41,18 @@ export const SOSButton: React.FC<SOSButtonProps> = ({ onTrigger }) => {
     setIsHolding(true)
     holdStartRef.current = Date.now()
     SOSService.triggerHaptic('tap')
+
+    // Pre-warm exact mobile GPS during hold if permission is already granted
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: 'geolocation' as PermissionName })
+        .then((status) => {
+          if (status.state === 'granted') {
+            void GeolocationService.getCurrentLocation(5000)
+          }
+        })
+        .catch(() => {})
+    }
 
     const tick = () => {
       if (!holdStartRef.current) return

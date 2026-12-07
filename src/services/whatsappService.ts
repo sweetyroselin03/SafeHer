@@ -97,12 +97,30 @@ export class WhatsAppService {
   }
 
   /**
-   * Opens the WhatsApp conversation in browser/native app
+   * Opens the WhatsApp conversation in browser/native app.
+   * Uses allowRedirectFallback when invoked asynchronously (e.g. after awaiting GPS)
+   * so mobile Safari/Chrome popup blockers do not swallow the SOS dispatch.
    */
-  static openWhatsApp(whatsappUrl: string): void {
-    if (typeof window !== 'undefined') {
+  static openWhatsApp(whatsappUrl: string, allowRedirectFallback = false): boolean {
+    if (typeof window === 'undefined') return false
+
+    if (!allowRedirectFallback) {
       window.open(whatsappUrl, '_blank', 'noopener,noreferrer')
+      return true
     }
+
+    const win = window.open(whatsappUrl, '_blank')
+    if (win) {
+      try {
+        win.opener = null
+      } catch {
+        // Ignore cross-origin opener restrictions
+      }
+      return true
+    }
+
+    window.location.assign(whatsappUrl)
+    return true
   }
 
   /**
