@@ -121,17 +121,21 @@ export const ContactsPage: React.FC = () => {
 
     try {
       const geo = await GeolocationService.getCurrentLocation(9000)
+      const usableLocation =
+        geo.location && (!geo.isCached || !GeolocationService.isCacheStale(geo.location))
+          ? geo.location
+          : null
       const payload = WhatsAppService.prepareEmergencyPayload(
         contact.phone,
         profile,
-        geo.location,
-        Boolean(geo.location)
+        usableLocation,
+        Boolean(usableLocation)
       )
 
       IncidentService.logEvent(
         'whatsapp_opened',
         'completed',
-        geo.location || undefined,
+        usableLocation || undefined,
         `Exact location shared with ${contact.name} (${contact.phone})`
       )
       refreshIncidents()
@@ -139,9 +143,9 @@ export const ContactsPage: React.FC = () => {
       WhatsAppService.openWhatsApp(payload.whatsappUrl, true)
 
       setShareFeedback({
-        text: geo.location
-          ? `Prepared exact GPS (±${geo.location.accuracy}m) message for ${contact.name}.`
-          : geo.error || `Prepared message for ${contact.name} (GPS unavailable).`,
+        text: usableLocation
+          ? `Prepared exact GPS (±${usableLocation.accuracy}m) message for ${contact.name}.`
+          : geo.error || `Prepared message for ${contact.name} (present location unavailable).`,
         url: payload.whatsappUrl,
       })
     } finally {

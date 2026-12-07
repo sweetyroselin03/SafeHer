@@ -19,6 +19,7 @@ import { SOSButton } from '../components/emergency/SOSButton'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { useBattery } from '../hooks/useBattery'
 import { usePWAInstall } from '../hooks/usePWAInstall'
+import { GeolocationService } from '../services/geolocationService'
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate()
@@ -34,6 +35,20 @@ export const DashboardPage: React.FC = () => {
       navigate('/welcome')
     }
   }, [profile.onboardingCompleted, navigate])
+
+  // Keep cached location fresh in background when permission is already granted
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: 'geolocation' as PermissionName })
+        .then((status) => {
+          if (status.state === 'granted') {
+            void GeolocationService.getCurrentLocation(8000)
+          }
+        })
+        .catch(() => {})
+    }
+  }, [])
 
   const primaryContact = contacts.find(c => c.isPrimary) || contacts[0]
 

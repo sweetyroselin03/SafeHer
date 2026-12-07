@@ -62,16 +62,28 @@ export const SOSPage: React.FC = () => {
     setIsLocating(true)
 
     stopWatchRef.current = GeolocationService.watchLocation((result) => {
+      // Never inject multi-hour stale cached locations (e.g. days old) as current SOS coordinates
+      const sanitizedResult: GeolocationResult =
+        result.isCached && GeolocationService.isCacheStale(result.location)
+          ? {
+              location: null,
+              isCached: true,
+              error:
+                result.error ||
+                'Stored location is outdated. Tap Retry GPS to fetch your present location.',
+            }
+          : result
+
       setLocationResult((prev) => {
         // Keep a valid fresh fix if a subsequent transient error happens
-        if (!result.location && prev?.location && !prev.isCached) {
+        if (!sanitizedResult.location && prev?.location && !prev.isCached) {
           return prev
         }
-        return result
+        return sanitizedResult
       })
 
-      if (result.location && !result.isCached) {
-        if (result.location.accuracy <= GeolocationService.HIGH_ACCURACY_TARGET_METERS) {
+      if (sanitizedResult.location && !sanitizedResult.isCached) {
+        if (sanitizedResult.location.accuracy <= GeolocationService.HIGH_ACCURACY_TARGET_METERS) {
           setIsLocating(false)
         }
         if (!hasLoggedFreshLocationRef.current) {
@@ -79,12 +91,12 @@ export const SOSPage: React.FC = () => {
           IncidentService.logEvent(
             'location_captured',
             'completed',
-            result.location,
-            `Exact GPS acquired (±${result.location.accuracy}m)`
+            sanitizedResult.location,
+            `Exact GPS acquired (±${sanitizedResult.location.accuracy}m)`
           )
           refreshIncidents()
         }
-      } else if (result.error) {
+      } else if (sanitizedResult.error) {
         setIsLocating(false)
       }
     })
@@ -95,13 +107,14 @@ export const SOSPage: React.FC = () => {
     // Immediate haptics
     SOSService.triggerHaptic('emergency')
 
-    // Initial check with cached location so user is never blocked
+    // Only pre-populate recent cached location (<= 2h); ignore stale multi-day caches
     const cached = GeolocationService.getCachedLocation()
-    if (cached) {
+    const usableCached = cached && !GeolocationService.isCacheStale(cached) ? cached : null
+    if (usableCached) {
       setLocationResult({
-        location: cached,
+        location: usableCached,
         isCached: true,
-        cachedAgeDescription: GeolocationService.formatLocationAge(cached.timestamp),
+        cachedAgeDescription: GeolocationService.formatLocationAge(usableCached.timestamp),
       })
     }
 
@@ -117,7 +130,7 @@ export const SOSPage: React.FC = () => {
     IncidentService.logEvent(
       'sos_activated',
       'completed',
-      cached || undefined,
+      usableCached || undefined,
       'SOS Emergency Screen triggered'
     )
     refreshIncidents()
@@ -170,9 +183,17 @@ export const SOSPage: React.FC = () => {
 
     setIsDispatching(true)
     try {
-      const freshResult = await GeolocationService.getCurrentLocation(4500)
+      const freshResult = await GeolocationService.getCurrentLocation(8000)
+      const sanitizedFresh: GeolocationResult =
+        freshResult.isCached && GeolocationService.isCacheStale(freshResult.location)
+          ? {
+              location: null,
+              isCached: true,
+              error: freshResult.error,
+            }
+          : freshResult
       const effectiveResult =
-        freshResult.location || !locationResult?.location ? freshResult : locationResult
+        sanitizedFresh.location || !locationResult?.location ? sanitizedFresh : locationResult
       setLocationResult(effectiveResult)
       setIsLocating(false)
 
@@ -402,14 +423,26 @@ export const SOSPage: React.FC = () => {
             </label>
           </div>
         ) : (
-          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 text-xs text-[#E53945] flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              {locationResult?.error ||
-                (isLocating
-                  ? 'Searching for mobile GPS signal. Keep location services enabled.'
-                  : 'GPS unavailable or permission denied. SafeHer will still generate your emergency message without coordinates.')}
-            </span>
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 text-xs text-[#E53945] space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {locationResult?.error ||
+                  (isLocating
+                    ? 'Searching for your mobile GPS / Wi-Fi location. Keep location services enabled.'
+                    : 'Present location unavailable or permission denied. Tap below to retry location access.')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                hasLoggedFreshLocationRef.current = false
+                startLiveLocationTracking()
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#E53945] text-white text-[11px] font-bold hover:bg-[#C9232F] transition-colors"
+            >
+              Tap to Get Present Location
+            </button>
           </div>
         )}
       </div>

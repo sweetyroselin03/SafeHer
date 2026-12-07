@@ -5,7 +5,7 @@ import { StorageService } from '../services/storageService'
 describe('GeolocationService', () => {
   beforeEach(() => {
     localStorage.clear()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     vi.useRealTimers()
     Object.defineProperty(window, 'isSecureContext', {
       value: true,
@@ -148,17 +148,23 @@ describe('GeolocationService', () => {
     })
 
     const watchMock = navigator.geolocation.watchPosition as ReturnType<typeof vi.fn>
+    const getCurrMock = navigator.geolocation.getCurrentPosition as ReturnType<typeof vi.fn>
+    const deniedErr = {
+      code: 1,
+      message: 'User denied Geolocation',
+      PERMISSION_DENIED: 1,
+      POSITION_UNAVAILABLE: 2,
+      TIMEOUT: 3,
+    } as GeolocationPositionError
+
     watchMock.mockImplementation((_success: PositionCallback, error?: PositionErrorCallback) => {
       setTimeout(() => {
-        error?.({
-          code: 1,
-          message: 'User denied Geolocation',
-          PERMISSION_DENIED: 1,
-          POSITION_UNAVAILABLE: 2,
-          TIMEOUT: 3,
-        } as GeolocationPositionError)
+        error?.(deniedErr)
       }, 5)
       return 9
+    })
+    getCurrMock.mockImplementation((_success: PositionCallback, error?: PositionErrorCallback) => {
+      error?.(deniedErr)
     })
 
     const result = await GeolocationService.getCurrentLocation(2000)
@@ -201,5 +207,59 @@ describe('GeolocationService', () => {
 
     stop()
     expect(clearWatchMock).toHaveBeenCalledWith(101)
+  })
+
+  it('acquires present indoor location immediately via parallel Wi-Fi/cell fallback when GPS watch stalls', async () => {
+    const watchMock = navigator.geolocation.watchPosition as ReturnType<typeof vi.fn>
+    const getCurrMock = navigator.geolocation.getCurrentPosition as ReturnType<typeof vi.fn>
+
+    // Simulate GPS watch never firing (indoors)
+    watchMock.mockImplementation(() => 55)
+
+    // Parallel network fix fires quickly
+    getCurrMock.mockImplementation((success: PositionCallback) => {
+      success({
+        coords: {
+          latitude: 13.08268,
+          longitude: 80.270718,
+          accuracy: 45,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null,
+          toJSON: () => ({}),
+        },
+        timestamp: Date.now(),
+        toJSON: () => ({}),
+      } as GeolocationPosition)
+    })
+
+    const result = await GeolocationService.getCurrentLocation(300)
+    expect(result.isCached).toBe(false)
+    expect(result.location?.latitude).toBeCloseTo(13.08268, 5)
+    expect(result.location?.accuracy).toBe(45)
+  })
+
+  it('identifies multi-day-old cached locations as stale', () => {
+    const sixteenDaysAgo = Date.now() - 16 * 24 * 60 * 60 * 1000
+    expect(
+      GeolocationService.isCacheStale({
+        latitude: 13.026128,
+        longitude: 80.01679,
+        accuracy: 20,
+        timestamp: sixteenDaysAgo,
+        source: 'cached',
+      })
+    ).toBe(true)
+
+    expect(
+      GeolocationService.isCacheStale({
+        latitude: 13.08268,
+        longitude: 80.270718,
+        accuracy: 20,
+        timestamp: Date.now() - 5 * 60 * 1000,
+        source: 'cached',
+      })
+    ).toBe(false)
   })
 })
