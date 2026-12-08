@@ -12,7 +12,7 @@ export const SirenPage: React.FC = () => {
   const refreshIncidents = useAppStore(state => state.refreshIncidents)
 
   const [isPlaying, setIsPlaying] = useState(SirenService.getIsPlaying())
-  const [volume, setVolume] = useState(settings.sirenVolume || 0.8)
+  const [volume, setVolume] = useState(settings.sirenVolume ?? 1.0)
 
   useEffect(() => {
     return () => {
@@ -108,8 +108,8 @@ export const SirenPage: React.FC = () => {
 
         <p className={`text-xs mt-4 ${isPlaying ? 'text-white/90' : 'text-[#746B77] dark:text-[#AFA5B4]'}`}>
           {isPlaying
-            ? 'Dual-tone oscillating frequency active (650Hz – 1250Hz)'
-            : 'Press button to begin high-pitch deterrent alarm.'}
+            ? 'High-output dual-oscillator alarm active (900Hz – 3100Hz)'
+            : 'Press button to begin loud piercing deterrent alarm.'}
         </p>
       </div>
 

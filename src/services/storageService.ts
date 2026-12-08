@@ -16,7 +16,7 @@ export const DEFAULT_SETTINGS: SafetySettings = {
   shakeThreshold: 22, // m/s^2
   shakeCooldown: 3000, // 3 seconds
   sosHoldDuration: 1500, // 1.5 seconds
-  sirenVolume: 0.8,
+  sirenVolume: 1.0,
   visualAlertEnabled: true,
   allowFlashingStrobe: false, // Default false for seizure safety
   lowBatteryThreshold: 20,

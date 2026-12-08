@@ -21,7 +21,48 @@ describe('SirenService', () => {
     // Should not throw or crash on extreme volume numbers
     SirenService.setVolume(1.5)
     SirenService.setVolume(-0.5)
-    SirenService.setVolume(0.8)
+    SirenService.setVolume(1.0)
     expect(true).toBe(true)
+  })
+
+  it('uses dual oscillators, presence filter, and compressor when supported', () => {
+    const createOscSpy = vi.spyOn(global.AudioContext.prototype, 'createOscillator')
+    const mockFilter = {
+      type: 'peaking',
+      frequency: { setValueAtTime: vi.fn() },
+      Q: { setValueAtTime: vi.fn() },
+      gain: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }
+    const mockCompressor = {
+      threshold: { setValueAtTime: vi.fn() },
+      knee: { setValueAtTime: vi.fn() },
+      ratio: { setValueAtTime: vi.fn() },
+      attack: { setValueAtTime: vi.fn() },
+      release: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }
+
+    const proto = global.AudioContext.prototype as unknown as {
+      createBiquadFilter?: () => typeof mockFilter
+      createDynamicsCompressor?: () => typeof mockCompressor
+    }
+    proto.createBiquadFilter = vi.fn(() => mockFilter)
+    proto.createDynamicsCompressor = vi.fn(() => mockCompressor)
+
+    try {
+      const started = SirenService.start(1.0)
+      expect(started).toBe(true)
+      expect(createOscSpy).toHaveBeenCalledTimes(2)
+      expect(proto.createBiquadFilter).toHaveBeenCalledTimes(1)
+      expect(proto.createDynamicsCompressor).toHaveBeenCalledTimes(1)
+    } finally {
+      SirenService.stop()
+      delete proto.createBiquadFilter
+      delete proto.createDynamicsCompressor
+      createOscSpy.mockRestore()
+    }
   })
 })

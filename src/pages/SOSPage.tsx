@@ -269,7 +269,7 @@ export const SOSPage: React.FC = () => {
       SirenService.stop()
       setIsSirenActive(false)
     } else {
-      SirenService.start(settings.sirenVolume || 0.8)
+      SirenService.start(settings.sirenVolume ?? 1.0)
       setIsSirenActive(true)
       IncidentService.logEvent('siren_activated', 'completed')
       refreshIncidents()

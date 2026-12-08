@@ -28,7 +28,7 @@ export const SafetyToolsPage: React.FC = () => {
     setCombinedActive(true)
 
     // 1. Start siren
-    SirenService.start(settings.sirenVolume || 0.8)
+    SirenService.start(settings.sirenVolume ?? 1.0)
 
     // 2. Start audio recorder
     try {
